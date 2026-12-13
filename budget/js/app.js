@@ -56,7 +56,7 @@
       .sort(function (a, b) { return (a.x.order != null ? a.x.order : 1e6 + a.i) - (b.x.order != null ? b.x.order : 1e6 + b.i); })
       .map(function (o) { return o.x; });
   }
-  function catItems(catId) { return byOrder(S.items.filter(function (it) { return it.direction === 'out' && it.categoryId === catId; })); }
+  function catItems(catId, state) { return byOrder((state || S).items.filter(function (it) { return it.direction === 'out' && it.categoryId === catId; })); }
   function sortedCats() { return S.categories.slice().sort(function (a, b) { return a.order - b.order; }); }
   function expenseCats() { return sortedCats().filter(function (c) { return c.type !== 'income' && c.type !== 'transfer' && c.type !== 'investment'; }); }
   function num(v) { var n = parseFloat(String(v).replace(/[^0-9.\-]/g, '')); return isNaN(n) ? 0 : n; }
@@ -187,38 +187,42 @@
     catch (e) { toast('Could not save the projection on this device'); return; }
     closeSheet(); render(); toast('Projection saved');
   }
-  function projectionRow(it, original, isExtra, view) {
-    var changed = !original || it.amount !== original.amount;
-    return '<button type="button" class="row" data-act="project-edit" data-id="' + esc(it.id) + '" data-extra="' + (isExtra ? 'yes' : 'no') + '">' +
-      '<div class="main"><div class="name">' + esc(it.name) + '</div><div class="sub">' + (isExtra ? 'Projected only' : changed ? 'Current ' + money(conv(original, view), { dp: 2 }) + VIEW_SHORT[view] : 'Tap to adjust') +
-      '</div></div><div class="amt num">' + money(conv(it, view), { dp: 2 }) + '</div>' + icon('chev', 16, 'chev') + '</button>';
-  }
-  function renderProjectedBudget(view) {
-    var draft = projection(), items = HF.projectionItems(S, draft), current = HF.budgetSummary(S, view);
-    var sum = HF.budgetSummary(Object.assign({}, S, { items: items }), view), delta = sum.available - current.available;
-    var h = statTrio(sum.income, sum.expenses, sum.available, VIEW_WORD[view]) +
-      '<div class="card pad mt12"><div class="kv"><span>Change vs Actual</span><b class="num ' + (delta < 0 ? 'neg' : 'pos') + '">' +
-      (delta > .005 ? '+' : '') + money(Math.abs(delta) < .005 ? 0 : delta, { dp: 2 }) + VIEW_SHORT[view] + '</b></div></div>' +
-      '<div class="note">Try changes here without editing your existing budget or transactions. Saved only in this browser.</div>';
-    ['in', 'out'].forEach(function (dir) {
-      var group = byOrder(items.filter(function (it) { return it.direction === dir && !HF.isOneOff(S, it) && HF.itemIncluded(S, it); }));
-      h += secOpen('projection') + secHead(dir === 'in' ? 'Projected income' : 'Projected expenses', 'projection', { add: addBtn('data-act="project-add" data-dir="' + dir + '"') }) +
-        '<div class="list">' + (group.map(function (it) {
-          var original = byId(S.items, it.id); return projectionRow(it, original, !original, view);
-        }).join('') || '<div class="card pad muted">No lines yet.</div>') + '</div></section>';
+  var PROJECT_UNCATEGORISED = 'projection_uncategorised';
+  function projectState() {
+    var items = HF.projectionItems(S, projection());
+    var orphan = false;
+    items = items.map(function (it) {
+      if (it.direction !== 'out' || byId(S.items, it.id) || cat(it.categoryId)) return it;
+      orphan = true;
+      return Object.assign({}, it, { categoryId: PROJECT_UNCATEGORISED });
     });
-    return h;
+    var categories = orphan ? S.categories.concat({ id: PROJECT_UNCATEGORISED, name: 'Uncategorised', type: 'living', icon: 'tag', order: Infinity }) : S.categories;
+    return Object.assign({}, S, { items: items, categories: categories });
   }
-  function openProjectionForm(id, extra, dir) {
+  function projectionNote(sum, view) {
+    var delta = sum.available - HF.budgetSummary(S, view).available;
+    return '<div class="card pad mt12"><div class="kv"><span>Change vs Actual</span><b class="num ' + (delta < 0 ? 'neg' : 'pos') + '">' +
+      (delta > .005 ? '+' : '') + money(Math.abs(delta) < .005 ? 0 : delta, { dp: 2 }) + VIEW_SHORT[view] + '</b></div></div>' +
+      '<div class="note">Try changes here without editing your existing budget. Saved only in this browser.</div>';
+  }
+  function budgetAdd(projected, dir, categoryId) {
+    return 'data-act="' + (projected ? 'project-add' : 'add-item') + '" data-dir="' + dir + '"' +
+      (categoryId ? ' data-cat="' + esc(categoryId) + '"' : '');
+  }
+  function openProjectionForm(id, extra, dir, categoryId) {
     var key = projectionKey(), draft = projection();
     var original = !extra && id ? byId(S.items, id) : null, existing = extra && id ? byId(draft.additions, id) : null;
     if (id && !original && !existing) return;
-    var it = original || existing || { name: '', direction: dir === 'in' ? 'in' : 'out', frequency: 'weekly', amount: '' };
+    var it = original || existing || { name: '', direction: dir === 'in' ? 'in' : 'out', frequency: cat(categoryId) && cat(categoryId).type === 'oneoff' ? 'oneoff' : 'weekly', amount: '', categoryId: categoryId };
     var current = original && Object.prototype.hasOwnProperty.call(draft.overrides, id) ? draft.overrides[id] : it.amount;
-    var recurring = HF.FREQUENCIES.filter(function (f) { return f.id !== 'oneoff' && f.id !== 'everyX'; });
+    var recurring = HF.FREQUENCIES.filter(function (f) { return f.id !== 'everyX'; });
+    var expenseTypes = ['living', 'debt', 'tax', 'savings', 'business', 'oneoff'];
     var body = (original ? '<p class="muted">' + esc(original.name) + ' · ' + esc(HF.freqLabel(original)) + '</p>' :
       '<label class="field"><span>Name</span><input name="label" required maxlength="100" value="' + esc(it.name) + '"></label>' +
-      '<label class="field"><span>Frequency</span><select name="freq">' + opts(recurring.map(function (f) { return [f.id, f.label]; }), it.frequency) + '</select></label>') +
+      '<label class="field"><span>Frequency</span><select name="freq">' + opts(recurring.map(function (f) { return [f.id, f.label]; }), it.frequency) + '</select></label>' +
+      (it.direction === 'out' ? '<label class="field"><span>Category</span><select name="categoryId">' +
+        catOptions(it.categoryId, expenseTypes) + '<option value="' + PROJECT_UNCATEGORISED + '"' +
+        (id && !cat(it.categoryId) ? ' selected' : '') + '>Uncategorised</option></select></label>' : '')) +
       '<label class="field"><span>Projected amount</span><input name="projectedAmount" type="number" inputmode="decimal" min="0" max="1000000000" step="0.01" required value="' + esc(current) + '"></label>' +
       '<div class="hint">Set it to 0 to leave it out of the projection.</div>' +
       ((original && current !== original.amount) || existing ? '<button type="button" class="btn block mt12" id="projectRestore">' + (original ? 'Use current amount' : 'Remove projected line') + '</button>' : '');
@@ -235,7 +239,7 @@
           if (amount === original.amount) delete latest.overrides[id]; else latest.overrides[id] = amount;
         } else {
           var row = { id: id || HF.uid('proj'), name: form.elements.label.value.trim(), direction: it.direction,
-            frequency: form.elements.freq.value, amount: amount, active: true, kind: 'fixed', source: 'assumption' };
+            frequency: form.elements.freq.value, categoryId: it.direction === 'out' ? form.elements.categoryId.value : undefined, amount: amount, active: true, kind: 'fixed', source: 'assumption' };
           latest.additions = latest.additions.filter(function (line) { return line.id !== row.id; }).concat(row);
         }
       });
@@ -254,40 +258,40 @@
     var isCurrent = ui.budgetMode === 'actual';
     var h = top('Budget', { sub: greeting() + ', ' + esc(s.userName || 'there'), actions: !isCurrent ? '' : '<button class="icon-btn" data-act="overview" aria-label="Expense overview">' + icon('dots', 22) + '</button>' });
     h += budgetControls();
-    var scenarioView = ui.scenarioView || s.view;
-    if (ui.budgetMode === 'projected') return h + renderProjectedBudget(scenarioView);
-
-    var sum = HF.budgetSummary(S, s.view), w = VIEW_WORD[s.view];
+    var projected = !isCurrent, state = projected ? projectState() : S, view = projected ? (ui.scenarioView || s.view) : s.view;
+    var sum = HF.budgetSummary(state, view), w = VIEW_WORD[view];
     h += statTrio(sum.income, sum.expenses, sum.available, w);
-    // Assets, debts and net worth — one combined picture, each tile opens its detail.
-    var nw = HF.netWorth(S);
-    h += '<div class="stats mt12">' +
-      '<button class="stat" data-act="page" data-val="assets">' + icoTile('bank', 18) + '<div class="lbl">Assets</div><div class="val num">' + money(nw.assets, { dp: 0 }) + '</div><div class="per">' + S.assets.length + ' accounts</div></button>' +
-      '<button class="stat" data-act="page" data-val="debts">' + icoTile('card', 18) + '<div class="lbl">Debts</div><div class="val num">' + money(nw.liabilities, { dp: 0 }) + '</div><div class="per">' + (nw.missing.length ? nw.missing.length + ' need balance' : 'all debts') + '</div></button>' +
-      '<button class="stat" data-act="page" data-val="networth">' + icoTile('chart', 18) + '<div class="lbl">Net worth</div><div class="val num ' + (nw.net < 0 ? 'neg' : '') + '">' + money(nw.net, { dp: 0 }) + '</div><div class="per">assets − debts</div></button></div>';
-    // Files vault entry (statements, bills, screenshots, payslips)
-    var nFiles = HF.files && HF.files.count();
-    h += '<button class="files-entry" data-act="page" data-val="files">' + icoTile('folder', 18) + '<div><b>Files</b><span>' +
-      (nFiles ? nFiles + ' file' + (nFiles === 1 ? '' : 's') + ' · your folders' : 'Statements, bills, payslips, in your own folders') + '</span></div>' + icon('chev', 16, 'chev') + '</button>';
-
-
-    // Earnings first, then Expenses, then One-offs (listed, never counted).
-    var view = s.view, incomes = byOrder(S.items.filter(function (i) { return i.direction === 'in'; }));
+    if (projected) h += projectionNote(sum, view);
+    if (!projected) {
+      // Assets, debts and net worth — one combined picture, each tile opens its detail.
+      var nw = HF.netWorth(S);
+      h += '<div class="stats mt12">' +
+        '<button class="stat" data-act="page" data-val="assets">' + icoTile('bank', 18) + '<div class="lbl">Assets</div><div class="val num">' + money(nw.assets, { dp: 0 }) + '</div><div class="per">' + S.assets.length + ' accounts</div></button>' +
+        '<button class="stat" data-act="page" data-val="debts">' + icoTile('card', 18) + '<div class="lbl">Debts</div><div class="val num">' + money(nw.liabilities, { dp: 0 }) + '</div><div class="per">' + (nw.missing.length ? nw.missing.length + ' need balance' : 'all debts') + '</div></button>' +
+        '<button class="stat" data-act="page" data-val="networth">' + icoTile('chart', 18) + '<div class="lbl">Net worth</div><div class="val num ' + (nw.net < 0 ? 'neg' : '') + '">' + money(nw.net, { dp: 0 }) + '</div><div class="per">assets − debts</div></button></div>';
+      // Files vault entry (statements, bills, screenshots, payslips)
+      var nFiles = HF.files && HF.files.count();
+      h += '<button class="files-entry" data-act="page" data-val="files">' + icoTile('folder', 18) + '<div><b>Files</b><span>' +
+        (nFiles ? nFiles + ' file' + (nFiles === 1 ? '' : 's') + ' · your folders' : 'Statements, bills, payslips, in your own folders') + '</span></div>' + icon('chev', 16, 'chev') + '</button>';
+    }
+    // Both tabs use the same Earnings, Expenses, and One-offs groups.
+    var rowOpts = { sortable: !projected, projected: projected, view: view };
+    var incomes = byOrder(state.items.filter(function (i) { return i.direction === 'in'; }));
     var incShown = visibleItems(incomes, 'earn'), incOff = incomes.filter(isCancelled).length;
-    h += secOpen('earn') + secHead('Earnings', 'earn', { total: money(sum.income, { dp: 0 }) + VIEW_SHORT[view], add: addBtn('data-act="add-item" data-dir="in"') });
-    h += incShown.length ? '<div class="list" data-sort-list="items:in">' + incShown.map(function (it) { return itemRow(it, { sortable: true }); }).join('') + '</div>' : '<div class="card">' + emptyBlock('wallet', 'No earnings yet', 'Add your income sources.') + '</div>';
+    h += secOpen('earn') + secHead('Earnings', 'earn', { total: money(sum.income, { dp: 0 }) + VIEW_SHORT[view], add: addBtn(budgetAdd(projected, 'in')) });
+    h += incShown.length ? '<div class="list" data-sort-list="items:in">' + incShown.map(function (it) { return itemRow(it, rowOpts); }).join('') + '</div>' : '<div class="card">' + emptyBlock('wallet', 'No earnings yet', 'Add your income sources.') + '</div>';
     h += incOff ? '<div class="sec-foot">' + cancelledLink('earn', incOff) + '</div>' : '';
     h += '</section>';
 
-    h += secOpen('exp') + secHead('Expenses', 'exp', { add: addBtn('data-act="add-item" data-dir="out"') });
-    h += renderCategoryList(sum) + '</section>';
+    h += secOpen('exp') + secHead('Expenses', 'exp', { add: addBtn(budgetAdd(projected, 'out')) });
+    h += renderCategoryList(sum, state, rowOpts) + '</section>';
 
-    var ones = byOrder(S.items.filter(function (i) { return i.direction === 'out' && HF.isOneOff(S, i); }));
+    var ones = byOrder(state.items.filter(function (i) { return i.direction === 'out' && HF.isOneOff(state, i); }));
     if (ones.length) {
       var oneShown = visibleItems(ones, 'one'), oneOff = ones.filter(isCancelled).length;
       var oneTotal = ones.reduce(function (a, i) { return a + (isCancelled(i) ? 0 : Number(i.amount) || 0); }, 0);
-      h += secOpen('one') + secHead('One-offs', 'one', { total: money(oneTotal, { dp: 0 }), add: addBtn('data-act="add-item" data-dir="out" data-cat="' + oneoffCatId() + '"') });
-      h += '<div class="list" data-sort-list="items:oneoff">' + oneShown.map(function (it) { return itemRow(it, { sortable: true }); }).join('') + '</div>';
+      h += secOpen('one') + secHead('One-offs', 'one', { total: money(oneTotal, { dp: 0 }), add: addBtn(budgetAdd(projected, 'out', oneoffCatId())) });
+      h += '<div class="list" data-sort-list="items:oneoff">' + oneShown.map(function (it) { return itemRow(it, rowOpts); }).join('') + '</div>';
       h += '<div class="sec-foot"><span class="muted small">Listed so nothing is hidden. Not counted in Expenses.</span>' + cancelledLink('one', oneOff) + '</div></section>';
     }
     return h;
@@ -343,11 +347,14 @@
     return 'Budget ' + money(v, { dp: 0 }) + ' · Bank avg ' + money(HF.convert(avg, 'weekly', null, S.settings.view), { dp: 0 });
   }
 
-  function renderCategoryList(sum) {
+  function renderCategoryList(sum, state, opts) {
     var rows = [];
-    expenseCats().forEach(function (c) {
+    var cats = expenseCats();
+    var uncategorised = HF.catById(state, PROJECT_UNCATEGORISED);
+    if (uncategorised) cats.push(uncategorised);
+    cats.forEach(function (c) {
       if (c.type === 'oneoff') return;
-      var items = catItems(c.id).filter(function (i) { return !HF.isOneOff(S, i); });
+      var items = catItems(c.id, state).filter(function (i) { return !HF.isOneOff(state, i); });
       if (!items.length) return;
       rows.push({ c: c, v: sum.byCat[c.id] || 0, items: items });
     });
@@ -357,14 +364,14 @@
     return '<div class="cat-stack" data-sort-list="cats">' + rows.map(function (r) {
       var pct = sum.expenses ? r.v / sum.expenses * 100 : 0, key = 'c_' + r.c.id, open = ui.open[key];
       var shown = visibleItems(r.items, key), off = r.items.filter(isCancelled).length;
-      var h = '<div class="grp' + (open ? ' open' : '') + '" data-sort-id="' + r.c.id + '"><div class="row cat-row" role="button" tabindex="0" aria-expanded="' + !!open + '" data-act="toggle" data-id="' + key + '">' + grip() + catIcon(r.c) +
+      var h = '<div class="grp' + (open ? ' open' : '') + '" data-sort-id="' + r.c.id + '"><div class="row cat-row" role="button" tabindex="0" aria-expanded="' + !!open + '" data-act="toggle" data-id="' + key + '">' + (opts.sortable ? grip() : '') + catIcon(r.c) +
         '<div class="main"><div class="top-line"><span class="name">' + esc(r.c.name) + '</span><span class="amt num">' + money(r.v, { dp: 0 }) + '</span></div>' +
         '<div class="top-line"><div class="bar"><span style="width:' + (r.v / max * 100).toFixed(1) + '%"></span></div><span class="pct num">' + pct.toFixed(0) + '%</span></div></div>' +
         icon('chev', 18, 'chev') + '</div>';
       if (open) {
-        h += '<div class="grp-body" data-sort-list="items:' + r.c.id + '">' + shown.map(function (it) { return itemRow(it, { sortable: true }); }).join('') + '</div>' +
-          '<div class="grp-foot"><button class="link" data-act="add-item" data-dir="out" data-cat="' + r.c.id + '">' + icon('plus', 16) + ' Add</button>' + cancelledLink(key, off) +
-          '<button class="link" data-act="page" data-val="category" data-id="' + r.c.id + '">Details ' + icon('chev', 14) + '</button></div>';
+        h += '<div class="grp-body" data-sort-list="items:' + r.c.id + '">' + shown.map(function (it) { return itemRow(it, opts); }).join('') + '</div>' +
+          '<div class="grp-foot"><button class="link" ' + budgetAdd(opts.projected, 'out', r.c.id) + '>' + icon('plus', 16) + ' Add</button>' + cancelledLink(key, off) +
+          '<button class="link" data-act="page" data-val="category" data-id="' + esc(r.c.id) + '">Details ' + icon('chev', 14) + '</button></div>';
       }
       return h + '</div>';
     }).join('') + '</div>';
@@ -373,47 +380,53 @@
   // One budget line. Tap to edit, swipe left to delete; the grip shows only in reorder mode.
   function itemRow(it, opts) {
     opts = opts || {};
-    var view = S.settings.view, reason = HF.excludedReason(S, it), isOne = it.frequency === 'oneoff';
+    var view = opts.view || S.settings.view, reason = HF.excludedReason(S, it), isOne = it.frequency === 'oneoff';
     var v = isOne ? Number(it.amount) || 0 : conv(it, view);
-    var c = cat(it.categoryId), bits = [srcBadge(it.source)];
+    var original = opts.projected ? byId(S.items, it.id) : null;
+    var changed = opts.projected && (!original || Number(it.amount) !== Number(original.amount));
+    var c = cat(it.categoryId), bits = [changed ? badge('Projected', 'flag') : srcBadge(it.source)];
     if (it.review) bits.push(badge('Review', 'flag'));
     if (reason && reason !== 'Business' && reason !== 'One-off') bits.push(badge(reason));
     if (it.endDate && !reason) bits.push(badge('Ends ' + HF.fmtDate(it.endDate, true)));
     bits.push('<span>' + esc((Number(it.amount) ? money(it.amount, { dp: 2 }) : '—') + ' ' + HF.freqLabel(it)) + (opts.showCat && c ? ' · ' + esc(c.name) : '') + '</span>');
-    var cmp = bankCompare(it, v);
-    return '<div class="row item-row swipe' + (reason && reason !== 'One-off' ? ' dim' : '') + (isCancelled(it) ? ' off' : '') + '" role="button" tabindex="0" data-act="edit-item" data-id="' + it.id + '"' + (opts.sortable ? ' data-sort-id="' + it.id + '">' + grip() : '>') +
+    var cmp = opts.projected ? (!original ? 'Projected only' : (Number(it.amount) !== Number(original.amount) ? 'Actual: ' + money(isOne ? original.amount : conv(original, view), { dp: 2 }) : '')) : bankCompare(it, v);
+    var action = opts.projected ? 'project-edit" data-extra="' + (original ? 'no' : 'yes') : 'edit-item';
+    return '<div class="row item-row' + (opts.projected ? '' : ' swipe') + (reason && reason !== 'One-off' ? ' dim' : '') + (isCancelled(it) ? ' off' : '') + '" role="button" tabindex="0" data-act="' + action + '" data-id="' + esc(it.id) + '"' + (opts.sortable ? ' data-sort-id="' + it.id + '">' + grip() : '>') +
       '<div class="main"><div class="name">' + esc(it.name) + '</div><div class="sub">' + bits.join('') + '</div>' + (cmp ? '<div class="cmp num">' + cmp + '</div>' : '') + '</div>' +
-      '<div class="amt num ' + (it.direction === 'in' && !reason ? 'pos' : '') + '">' + (Number(it.amount) ? money(v, { dp: 2 }) : '—') + '<small>' + (isOne ? 'once' : VIEW_SHORT[view]) + '</small></div>' +
-      swipeDel('item', it.id) + '</div>';
+      '<div class="amt num ' + (it.direction === 'in' && !reason ? 'pos' : '') + '">' + ((Number(it.amount) || changed) ? money(v, { dp: 2 }) : '—') + '<small>' + (isOne ? 'once' : VIEW_SHORT[view]) + '</small></div>' +
+      (opts.projected ? '' : swipeDel('item', it.id)) + '</div>';
   }
 
 
   // ---------- Category detail ----------
   function renderCategory() {
-    var c = cat(ui.page.id);
+    var projected = ui.budgetMode === 'projected' && ui.page.from === 'budget', state = projected ? projectState() : S;
+    var c = HF.catById(state, ui.page.id);
     if (!c) { ui.page = null; return renderBudget(); }
-    var view = S.settings.view, sum = HF.budgetSummary(S, view);
-    var items = S.items.filter(function (i) { return i.categoryId === c.id && i.direction === 'out'; });
+    var view = projected ? (ui.scenarioView || S.settings.view) : S.settings.view, sum = HF.budgetSummary(state, view);
+    var items = state.items.filter(function (i) { return i.categoryId === c.id && i.direction === 'out'; });
     var v = sum.byCat[c.id] || 0, pct = sum.expenses ? v / sum.expenses * 100 : 0;
-    var h = top('', { back: true, actions: '<button class="icon-btn" data-act="edit-cat" data-id="' + c.id + '" aria-label="Edit category">' + icon('dots', 22) + '</button>' });
+    var h = top('', { back: true, actions: projected ? '' : '<button class="icon-btn" data-act="edit-cat" data-id="' + c.id + '" aria-label="Edit category">' + icon('dots', 22) + '</button>' });
     h += '<div style="display:flex;align-items:center;gap:14px;margin:-4px 2px 14px"><div class="ico" style="width:52px;height:52px;border-radius:50%">' + icon(c.icon, 26) + '</div><h1 class="h2" style="font-size:26px">' + esc(c.name) + '</h1></div>';
     h += '<div class="card hero"><div class="hero-top"><div><div class="big num">' + money(v) + '</div><div class="per">per ' + VIEW_WORD[view] + (c.type === 'oneoff' ? ' · one-offs aren\'t counted' : '') + '</div></div>' +
       '<div class="pill"><b>' + pct.toFixed(0) + '%</b><small>of total expenses</small></div></div>';
-    var months = monthlyCategory(c.id, 9);
-    if (months.some(function (m) { return m.value > 0; })) {
-      var nz = months.filter(function (m) { return m.value > 0; });
-      var avg = nz.reduce(function (a, m) { return a + m.value; }, 0) / nz.length;
-      h += '<div class="mt16">' + barChart('catBars', months.map(function (m) { return m.label; }), [{ name: c.name, color: 'var(--series-b)', values: months.map(function (m) { return m.value; }) }], { avg: avg }) + '</div>' +
-        '<p class="muted small" style="margin:6px 0 0">Actual monthly spend from statements · avg ' + money(avg, { dp: 0 }) + '</p>';
-    } else h += '<p class="muted small" style="margin:14px 0 0">The monthly chart fills in once statements with ' + esc(c.name) + ' transactions are imported.</p>';
+    if (!projected) {
+      var months = monthlyCategory(c.id, 9);
+      if (months.some(function (m) { return m.value > 0; })) {
+        var nz = months.filter(function (m) { return m.value > 0; });
+        var avg = nz.reduce(function (a, m) { return a + m.value; }, 0) / nz.length;
+        h += '<div class="mt16">' + barChart('catBars', months.map(function (m) { return m.label; }), [{ name: c.name, color: 'var(--series-b)', values: months.map(function (m) { return m.value; }) }], { avg: avg }) + '</div>' +
+          '<p class="muted small" style="margin:6px 0 0">Actual monthly spend from statements · avg ' + money(avg, { dp: 0 }) + '</p>';
+      } else h += '<p class="muted small" style="margin:14px 0 0">The monthly chart fills in once statements with ' + esc(c.name) + ' transactions are imported.</p>';
+    }
     h += '</div>';
     h += '<div class="mt16">' + seg('catTab', [['items', 'Items'], ['insight', 'Insight']], ui.catTab, 'sm') + '</div>';
     if (ui.catTab === 'items') {
-      h += items.length ? secOpen('catpage', 'mt12') + secHead('Items', 'catpage') + '<div class="list" data-sort-list="items:' + c.id + '">' + catItems(c.id).map(function (it) { return itemRow(it, { sortable: true }); }).join('') + '</div></section>' : '<div class="card mt12">' + emptyBlock(c.icon, 'Nothing here yet', 'Add an expense to this category.') + '</div>';
-      var tx = S.transactions.filter(function (t) { return t.category_id === c.id; }).sort(function (a, b) { return a.date < b.date ? 1 : -1; }).slice(0, 8);
+      h += items.length ? secOpen('catpage', 'mt12') + secHead('Items', 'catpage') + '<div class="list" data-sort-list="items:' + c.id + '">' + catItems(c.id, state).map(function (it) { return itemRow(it, { sortable: !projected, projected: projected, view: view }); }).join('') + '</div></section>' : '<div class="card mt12">' + emptyBlock(c.icon, 'Nothing here yet', 'Add an expense to this category.') + '</div>';
+      var tx = projected ? [] : S.transactions.filter(function (t) { return t.category_id === c.id; }).sort(function (a, b) { return a.date < b.date ? 1 : -1; }).slice(0, 8);
       if (tx.length) h += '<div class="section-head mt16"><h2>Recent transactions</h2></div><div class="list">' + tx.map(txRow).join('') + '</div>';
-    } else h += categoryInsight(c, items, v);
-    h += '<button class="btn soft block mt16" data-act="add-item" data-dir="out" data-cat="' + c.id + '">' + icon('plus', 18) + ' Add expense</button>';
+    } else h += categoryInsight(c, items, v, view, projected);
+    h += '<button class="btn soft block mt16" ' + budgetAdd(projected, 'out', c.id) + '>' + icon('plus', 18) + ' Add expense</button>';
     return h;
   }
   function monthlyCategory(catId, n) {
@@ -429,8 +442,8 @@
     });
     return out;
   }
-  function categoryInsight(c, items, v) {
-    var view = S.settings.view, fixed = 0, variable = 0, counted = 0, bySrc = {}, yr = toAnnual(v, view);
+  function categoryInsight(c, items, v, view, projected) {
+    var fixed = 0, variable = 0, counted = 0, bySrc = {}, yr = toAnnual(v, view);
     items.forEach(function (i) {
       if (HF.excludedReason(S, i)) return;
       counted++;
@@ -450,7 +463,7 @@
     if (items.some(function (i) { return i.source === 'statement_avg'; })) notes.push(AVG_LABEL + '. Cash spending is only included when you add it.');
     if (c.type === 'savings') notes.push('Family savings leave the adult account but aren\'t consumption — they\'re counted in net worth.');
     if (c.type === 'oneoff') notes.push('One-offs are listed so nothing is hidden, but never count toward recurring spending.');
-    var tx = S.transactions.filter(function (t) { return t.category_id === c.id && t.amount < 0 && !HF.txExcluded(S, t); });
+    var tx = projected ? [] : S.transactions.filter(function (t) { return t.category_id === c.id && t.amount < 0 && !HF.txExcluded(S, t); });
     if (tx.length) notes.push(tx.length + ' imported transaction' + (tx.length > 1 ? 's' : '') + ' in this category.');
     return h + (notes.length ? '<div class="note">' + notes.join('<br>') + '</div>' : '');
   }
@@ -459,11 +472,11 @@
   function openOverview() {
     var s = S.settings, mode = s.tab === 'budget' && !ui.page ? ui.budgetMode : 'actual';
     var view = mode === 'actual' ? s.view : (ui.scenarioView || s.view), cats = [];
-    var shown = mode === 'projected' ? Object.assign({}, S, { items: HF.projectionItems(S, projection()) }) : S;
+    var shown = mode === 'projected' ? projectState() : S;
     var sum = HF.budgetSummary(shown, view);
     var total = sum.expenses;
     Object.keys(sum.byCat).forEach(function (k) {
-      cats.push({ id: k, c: cat(k) || { name: mode === 'projected' ? 'Projected additions' : 'Uncategorised', icon: 'tag' }, v: sum.byCat[k], lines: shown.items.filter(function (i) { return String(i.categoryId) === k && i.direction === 'out' && HF.itemIncluded(shown, i); }).map(function (i) { return [i.name, conv(i, view)]; }) });
+      cats.push({ id: k, c: HF.catById(shown, k) || { name: mode === 'projected' ? 'Projected additions' : 'Uncategorised', icon: 'tag' }, v: sum.byCat[k], lines: shown.items.filter(function (i) { return String(i.categoryId) === k && i.direction === 'out' && HF.itemIncluded(shown, i); }).map(function (i) { return [i.name, conv(i, view)]; }) });
     });
     cats.sort(function (x, y) { return y.v - x.v; });
     var max = cats.length && cats[0].v > 0 ? cats[0].v : 1;
@@ -1538,7 +1551,7 @@
       S.items = S.items.filter(function (x) { return x.id !== it.id; }); closeSheet(); commit('Deleted');
     },
     'project-edit': function (b) { openProjectionForm(b.dataset.id, b.dataset.extra === 'yes'); },
-    'project-add': function (b) { openProjectionForm(null, true, b.dataset.dir); },
+    'project-add': function (b) { openProjectionForm(null, true, b.dataset.dir, b.dataset.cat); },
     'tx-shift': function (b) { ui.txOffset += Number(b.dataset.val); render(); },
     'tx-filter': function (b) { ui.txFilter = b.dataset.val; render(); },
     'nw-range': function (b) { ui.nwRange = b.dataset.val; render(); },

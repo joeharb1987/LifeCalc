@@ -21,7 +21,16 @@ const path = require('node:path');
     const state = () => page.evaluate(() => JSON.stringify(LCBudget.get()));
     await page.evaluate(() => {
       const s = LCBudget.get();
-      s.items = [{id: 'test-expense', name: 'Sample groceries', amount: 150, direction: 'out', frequency: 'weekly', active: true, source: 'manual', kind: 'fixed'}];
+      s.categories.push(
+        {id:'test-food', name:'Test food', type:'living', icon:'food', order:10},
+        {id:'test-home', name:'Test home', type:'living', icon:'home', order:20});
+      const line = (id, name, amount, direction, categoryId, frequency = 'weekly') =>
+        ({id, name, amount, direction, categoryId, frequency, active: true, source: 'manual', kind: 'fixed'});
+      s.items = [
+        line('test-income', 'Sample pay', 900, 'in', null),
+        line('test-expense', 'Sample groceries', 150, 'out', 'test-food'),
+        line('test-home-item', 'Sample rent', 370, 'out', 'test-home'),
+        line('test-once', 'Sample trip', 250, 'out', null, 'oneoff')];
       s.transactions = [];
       HF.save(s);
       LCBudget.render();
@@ -34,33 +43,54 @@ const path = require('node:path');
       LCBudget.get().transactions.push(HF.newTransaction({amount: -250, merchant: 'Recorded expense'}));
     });
     const afterTx = await state();
+    const food = page.locator('.grp').filter({has:page.getByText('Test food', {exact:true})});
+    const openFood = async () => {
+      const header = food.locator('.cat-row');
+      if (await header.getAttribute('aria-expanded') === 'false') await header.click();
+    };
+    await openFood();
+    const layout = async () => ({
+      groups: await page.locator('section h2').evaluateAll(els => els.map(e => e.firstChild.textContent.trim())),
+      categories: await page.locator('.cat-row .name').allTextContents(),
+      rows: await page.locator('section .item-row .name').allTextContents()
+    });
+    const expected = await layout();
+    assert.deepEqual(expected.groups, ['Earnings', 'Expenses', 'One-offs']);
     await tab('Projected').click();
     await tab('Weekly').click();
-    const row = page.locator('section').last().getByRole('button', {name: /sample groceries/i});
+    assert.deepEqual(await layout(), expected);
+    assert.equal(await page.locator('[data-act="del-item"]').count(), 0);
+    const row = food.locator('[data-act="project-edit"][data-id="test-expense"]');
     await row.click();
     await page.locator('[name="projectedAmount"]').fill('50');
     await page.getByRole('button', {name: 'Save', exact: true}).click();
     assert.match(await row.innerText(), /150[\s\S]*50/);
     assert.equal(await state(), afterTx);
-    const section = page.locator('section').last();
-    await section.getByRole('button', {name:'Add', exact: true}).click();
+    await food.getByRole('button', {name:'Add', exact: true}).click();
+    assert.equal(await page.locator('[name="categoryId"]').inputValue(), 'test-food');
     await page.locator('[name="label"]').fill('Test cost');
     await page.locator('[name="projectedAmount"]').fill('25');
     await page.getByRole('button', {name: 'Save', exact: true}).click();
-    assert.match(await section.innerText(), /Test cost/);
+    assert.match(await food.innerText(), /Test cost/);
     assert.match(await page.locator('.kv').first().innerText(), /\+\$75\.00\/wk/);
     await page.locator('.stats').getByRole('button', {name: /expenses/i}).click();
-    assert.match(await page.locator('#sheet').innerText(), /Projected additions/);
+    assert.match(await page.locator('#sheet').innerText(), /Test food/);
     await page.locator('[data-act="close-sheet"]').click();
+    await food.getByRole('button', {name: /Details/}).click();
+    assert.equal(await page.locator('[data-act="edit-cat"]').count(), 0);
+    assert.match(await page.locator('.hero').innerText(), /75\.00/);
+    await page.getByRole('button', {name:'Back', exact:true}).click();
     assert.equal(await state(), afterTx);
     await tab('Actual').click();
     assert.equal(await state(), afterTx);
     assert.equal(await page.getByText('Test cost').count(), 0);
+    assert.match(await food.locator('[data-act="edit-item"][data-id="test-expense"]').innerText(), /150\.00/);
     await page.reload();
     assert.equal(await state(), original);
     await tab('Projected').click();
     await tab('Weekly').click();
     assert.match(await page.locator('.kv').first().innerText(), /\+\$75\.00\/wk/);
+    await openFood();
     await page.getByRole('button', {name: /Test cost/}).click();
     await page.getByRole('button', {name: 'Remove projected line'}).click();
     assert.match(await page.locator('.kv').first().innerText(), /\+\$100\.00\/wk/);
