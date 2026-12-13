@@ -7,7 +7,7 @@
   S.settings.mode = 'budget';
   var ui = {
     page: null,               // sub-page over a tab: { name: 'category'|'networth'|'reports', id, from }
-    open: {}, ovOpen: {}, ovMode: 'amount', actualOffset: 0, budgetMode: 'current', scenarioView: null,
+    open: {}, ovOpen: {}, ovMode: 'amount', budgetMode: 'actual', scenarioView: null,
     stack: [], edit: {}, showOff: {}, txView: 'monthly', txOffset: 0, txFilter: 'all', txSearch: '',
     histView: 'monthly', catTab: 'items', nwRange: '6M', debtTab: 'active', importRows: null
   };
@@ -166,20 +166,10 @@
   }
   var BUDGET_PERIODS = [['weekly', 'Weekly'], ['monthly', 'Monthly'], ['yearly', 'Yearly']];
   function budgetControls() {
-    var current = ui.budgetMode === 'current';
-    return '<div class="controls">' + seg('budgetMode', [['current', 'Current Budget'], ['actual', 'Actual'], ['projected', 'Projected']], ui.budgetMode) +
+    var current = ui.budgetMode === 'actual';
+    return '<div class="controls">' + seg('budgetMode', [['actual', 'Actual'], ['projected', 'Projected']], ui.budgetMode) +
       seg(current ? 'view' : 'scenarioView', BUDGET_PERIODS, current ? S.settings.view : (ui.scenarioView || S.settings.view), 'sm') + '</div>';
   }
-  function actualRange(view) { return HF.periodRange(view, new Date(), ui.actualOffset); }
-  function renderActualBudget(view) {
-    var range = actualRange(view), totals = HF.actualSummary(S, range, view);
-    var h = '<div class="period"><button data-act="actual-shift" data-val="-1" aria-label="Previous period">' + icon('back', 18) + '</button><b>' +
-      HF.periodLabel(view, range) + '</b><button data-act="actual-shift" data-val="1" aria-label="Next period"' + (ui.actualOffset === 0 ? ' disabled' : '') + '>' + icon('chev', 18) + '</button></div>';
-    if (totals.count) h += statTrio(totals.income, totals.expenses, totals.available, VIEW_WORD[view]);
-    h += '<div class="note">' + (totals.count ? totals.count + ' recorded entries. Totals only reflect imported bank and manually entered transactions.' : 'No transactions counted in this period. Budget estimates aren’t shown as actuals.') + '</div>';
-    return h + '<div class="btn-row mt12"><button class="btn soft" data-act="actual-transactions">View transactions</button><button class="btn" data-act="import">Import statement</button></div>';
-  }
-
   // Scenario data never goes into S, the transaction ledger, backups or household sync.
   function projectionKey() {
     var sync = HF.sync && HF.sync.state();
@@ -207,9 +197,9 @@
     var draft = projection(), items = HF.projectionItems(S, draft), current = HF.budgetSummary(S, view);
     var sum = HF.budgetSummary(Object.assign({}, S, { items: items }), view), delta = sum.available - current.available;
     var h = statTrio(sum.income, sum.expenses, sum.available, VIEW_WORD[view]) +
-      '<div class="card pad mt12"><div class="kv"><span>Change vs current budget</span><b class="num ' + (delta < 0 ? 'neg' : 'pos') + '">' +
+      '<div class="card pad mt12"><div class="kv"><span>Change vs Actual</span><b class="num ' + (delta < 0 ? 'neg' : 'pos') + '">' +
       (delta > .005 ? '+' : '') + money(Math.abs(delta) < .005 ? 0 : delta, { dp: 2 }) + VIEW_SHORT[view] + '</b></div></div>' +
-      '<div class="note">Try changes here without editing your current budget or transactions. Saved only in this browser.</div>';
+      '<div class="note">Try changes here without editing your existing budget or transactions. Saved only in this browser.</div>';
     ['in', 'out'].forEach(function (dir) {
       var group = byOrder(items.filter(function (it) { return it.direction === dir && !HF.isOneOff(S, it) && HF.itemIncluded(S, it); }));
       h += secOpen('projection') + secHead(dir === 'in' ? 'Projected income' : 'Projected expenses', 'projection', { add: addBtn('data-act="project-add" data-dir="' + dir + '"') }) +
@@ -261,11 +251,10 @@
   // ===================== BUDGET =====================
   function renderBudget() {
     var s = S.settings;
-    var isCurrent = ui.budgetMode === 'current';
+    var isCurrent = ui.budgetMode === 'actual';
     var h = top('Budget', { sub: greeting() + ', ' + esc(s.userName || 'there'), actions: !isCurrent ? '' : '<button class="icon-btn" data-act="overview" aria-label="Expense overview">' + icon('dots', 22) + '</button>' });
     h += budgetControls();
     var scenarioView = ui.scenarioView || s.view;
-    if (ui.budgetMode === 'actual') return h + renderActualBudget(scenarioView);
     if (ui.budgetMode === 'projected') return h + renderProjectedBudget(scenarioView);
 
     var sum = HF.budgetSummary(S, s.view), w = VIEW_WORD[s.view];
@@ -468,32 +457,18 @@
 
   // ---------- Expense overview (deep sheet) ----------
   function openOverview() {
-    var s = S.settings, mode = s.tab === 'budget' && !ui.page ? ui.budgetMode : 'current';
-    var view = mode === 'current' ? s.view : (ui.scenarioView || s.view), total, cats = [];
-    var actual = mode === 'actual';
-    if (actual) {
-      var range = HF.periodRange(view, new Date(), ui.actualOffset), a = HF.actualSummary(S, range, view);
-      total = a.expenses;
-      Object.keys(a.byCat).forEach(function (k) {
-        var lines = {};
-        S.transactions.forEach(function (t) {
-          if (!HF.txInRange(t, range, view) || t.amount >= 0 || HF.txExcluded(S, t) || (t.category_id || 'uncategorised') !== k) return;
-          var n = t.merchant || t.description_raw; lines[n] = (lines[n] || 0) - t.amount;
-        });
-        cats.push({ id: k, c: cat(k) || { name: 'Uncategorised', icon: 'tag' }, v: a.byCat[k], lines: Object.keys(lines).map(function (n) { return [n, lines[n]]; }) });
-      });
-    } else {
-      var shown = mode === 'projected' ? Object.assign({}, S, { items: HF.projectionItems(S, projection()) }) : S;
-      var sum = HF.budgetSummary(shown, view);
-      total = sum.expenses;
-      Object.keys(sum.byCat).forEach(function (k) {
-        cats.push({ id: k, c: cat(k) || { name: 'Projected additions', icon: 'tag' }, v: sum.byCat[k], lines: shown.items.filter(function (i) { return String(i.categoryId) === k && i.direction === 'out' && HF.itemIncluded(shown, i); }).map(function (i) { return [i.name, conv(i, view)]; }) });
-      });
-    }
+    var s = S.settings, mode = s.tab === 'budget' && !ui.page ? ui.budgetMode : 'actual';
+    var view = mode === 'actual' ? s.view : (ui.scenarioView || s.view), cats = [];
+    var shown = mode === 'projected' ? Object.assign({}, S, { items: HF.projectionItems(S, projection()) }) : S;
+    var sum = HF.budgetSummary(shown, view);
+    var total = sum.expenses;
+    Object.keys(sum.byCat).forEach(function (k) {
+      cats.push({ id: k, c: cat(k) || { name: mode === 'projected' ? 'Projected additions' : 'Uncategorised', icon: 'tag' }, v: sum.byCat[k], lines: shown.items.filter(function (i) { return String(i.categoryId) === k && i.direction === 'out' && HF.itemIncluded(shown, i); }).map(function (i) { return [i.name, conv(i, view)]; }) });
+    });
     cats.sort(function (x, y) { return y.v - x.v; });
     var max = cats.length && cats[0].v > 0 ? cats[0].v : 1;
     function body() {
-      return '<div class="ov-total"><div class="lbl muted">Total expenses · ' + (mode === 'current' ? '' : mode + ' · ') + VIEW_WORD[view] + 'ly</div><div class="big num">' + money(total, { dp: 2 }) + '</div></div>' +
+      return '<div class="ov-total"><div class="lbl muted">Total expenses · ' + (mode === 'actual' ? '' : mode + ' · ') + VIEW_WORD[view] + 'ly</div><div class="big num">' + money(total, { dp: 2 }) + '</div></div>' +
         '<div style="margin-bottom:12px">' + seg('ovMode', [['amount', 'Amount'], ['pct', 'Percentage']], ui.ovMode) + '</div>' +
         cats.map(function (x) {
           var pct = total ? x.v / total * 100 : 0;
@@ -1548,8 +1523,7 @@
     back: function () { ui.page = ui.stack.pop() || null; render(); window.scrollTo(0, 0); },
     set: function (b) {
       var k = b.dataset.key, v = b.dataset.val;
-      if (k in ui) { ui[k] = v; if (k === 'txView') ui.txOffset = 0; if (k === 'scenarioView') ui.actualOffset = 0; render(); return; }
-      if (k === 'view') ui.actualOffset = 0;
+      if (k in ui) { ui[k] = v; if (k === 'txView') ui.txOffset = 0; render(); return; }
       S.settings[k] = v === 'true' ? true : v === 'false' ? false : v; commit();
     },
     overview: openOverview,
@@ -1562,11 +1536,6 @@
     'del-item': function (b) {
       var it = byId(S.items, b.dataset.id); if (!it || !confirmDel('“' + it.name + '”')) return;
       S.items = S.items.filter(function (x) { return x.id !== it.id; }); closeSheet(); commit('Deleted');
-    },
-    'actual-shift': function (b) { ui.actualOffset = Math.min(0, ui.actualOffset + Number(b.dataset.val)); render(); },
-    'actual-transactions': function () {
-      ui.txView = ui.scenarioView || S.settings.view; ui.txOffset = ui.actualOffset; ui.txFilter = 'all'; ui.txSearch = '';
-      window.LCBudget.showTab('transactions');
     },
     'project-edit': function (b) { openProjectionForm(b.dataset.id, b.dataset.extra === 'yes'); },
     'project-add': function (b) { openProjectionForm(null, true, b.dataset.dir); },
