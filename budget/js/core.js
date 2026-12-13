@@ -255,6 +255,15 @@
   }
   function itemIncluded(state, item, asOf) { return !excludedReason(state, item, asOf); }
 
+  // Work on a new list; projection money is never applied to recorded budget items.
+  function projectionItems(state, draft) {
+    var overrides = draft.overrides;
+    return state.items.map(function (item) {
+      var value = Object.prototype.hasOwnProperty.call(overrides, item.id) ? overrides[item.id] : null;
+      return typeof value === 'number' && Number.isFinite(value) && value >= 0 ?
+        Object.assign({}, item, { amount: value }) : item;
+    }).concat(draft.additions);
+  }
   function budgetSummary(state, view, asOf) {
     var income = 0, expenses = 0, fixed = 0, variable = 0, cashIncome = 0, business = 0;
     var byType = { living: 0, debt: 0, tax: 0, savings: 0, business: 0 };
@@ -404,7 +413,7 @@
     periodLabel: periodLabel, periodShortLabel: periodShortLabel, fmtDate: fmtDate, MONTHS: MONTHS,
     load: load, save: save, migrate: migrate, defaultAssetCats: defaultAssetCats,
     catById: catById, itemIncluded: itemIncluded, excludedReason: excludedReason, isBusiness: isBusiness, isOneOff: isOneOff,
-    budgetSummary: budgetSummary, cashSpendingEntered: cashSpendingEntered, upcomingChanges: upcomingChanges,
+    budgetSummary: budgetSummary, projectionItems: projectionItems, cashSpendingEntered: cashSpendingEntered, upcomingChanges: upcomingChanges,
     newTransaction: newTransaction, txExcluded: txExcluded, txInRange: txInRange, actualSummary: actualSummary, history: history,
     payoffMonths: payoffMonths, netWorth: netWorth, recordNetWorth: recordNetWorth, todayISO: todayISO
   });
